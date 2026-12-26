@@ -1,7 +1,7 @@
 /* Service worker: permite abrir la aplicación sin conexión.
    Estrategia: red primero para los archivos propios (así las
    actualizaciones llegan siempre), caché como respaldo. */
-const CACHE = "mxf-v15";
+const CACHE = "mxf-v15b";
 const SHELL = [
   "./", "./index.html", "./db.js", "./drive.js", "./comercial.js", "./extras.js", "./app.js",
   "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
@@ -12,7 +12,7 @@ const SHELL = [
 self.addEventListener("install", (e) => {
   e.waitUntil(
     caches.open(CACHE)
-      .then((c) => Promise.allSettled(SHELL.map((u) => c.add(u))))
+      .then((c) => Promise.allSettled(SHELL.map((u) => c.add(u.startsWith("http") ? u : new Request(u, { cache: "reload" })))))
       .then(() => self.skipWaiting())
   );
 });
@@ -35,7 +35,7 @@ self.addEventListener("fetch", (e) => {
   if (propio) {
     // red primero: siempre la versión más reciente cuando hay señal
     e.respondWith(
-      fetch(e.request)
+      fetch(e.request, { cache: "no-cache" })
         .then((res) => {
           if (res && res.ok) {
             const copia = res.clone();
