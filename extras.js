@@ -21,6 +21,9 @@ const X_DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes",
 const X_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const xLong = (s) => { const d = xParse(s); return `${X_DIAS[d.getDay()]} ${d.getDate()} de ${X_MESES[d.getMonth()]}`; };
 const xSize = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+const X_STOP = new Set(["de", "del", "la", "las", "los", "y", "da", "dos", "van", "von"]);
+const xTok = (s) => xNorm(s).replace(/[^a-z0-9ñ ]/g, " ").split(" ").filter((t) => t.length >= 2 && !X_STOP.has(t));
+const xTokEq = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)));
 const pick = (o, ...ks) => { for (const k of ks) if (o && o[k] != null && o[k] !== "") return o[k]; return ""; };
 
 /* ---------- agenda desde Google Calendar (sincronizado por Dentalink) ---------- */
@@ -128,9 +131,40 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
     if (!cal) cargarLista(); else load(fecha);
   };
 
-  const fichaPara = (c) => {
+  const [links, setLinks] = useState({});
+  const [buscar, setBuscar] = useState(null);
+  const [q, setQ] = useState("");
+  useEffect(() => { DB.get("mxf-cal-links").then((l) => setLinks(l || {})); }, []);
+  const vincular = async (c, e) => {
+    const l = { ...links, [xNorm(c.paciente)]: e.id };
+    setLinks(l); await DB.set("mxf-cal-links", l);
+    setBuscar(null); setQ("");
+    onOpen(e.id);
+  };
+  const fichasPara = (c) => {
     const n = xNorm(c.paciente);
-    return index.find((e) => xNorm(e.nombre) === n) || null;
+    const l = links[n] && index.find((e) => e.id === links[n]);
+    if (l) return [l];
+    const exact = index.filter((e) => xNorm(e.nombre) === n);
+    if (exact.length) return exact;
+    const T = xTok(c.paciente);
+    if (!T.length) return [];
+    const res = [];
+    index.forEach((e) => {
+      const E = xTok(e.nombre);
+      if (!E.length) return;
+      const comun = T.filter((t) => E.some((u) => xTokEq(t, u))).length;
+      const menor = Math.min(T.length, E.length);
+      if ((comun === menor && comun >= Math.min(2, menor)) || comun >= 2) res.push({ e, comun });
+    });
+    res.sort((a, b) => b.comun - a.comun);
+    if (res.length > 1 && res[0].comun > res[1].comun) return [res[0].e];
+    return res.map((r) => r.e).slice(0, 5);
+  };
+  const resultados = (texto) => {
+    const T = xTok(texto);
+    if (!T.length) return [];
+    return index.filter((e) => { const E = xTok(e.nombre + " " + (e.rut || "")); return T.every((t) => E.some((u) => u.startsWith(t))); }).slice(0, 8);
   };
   const crear = (c) => {
     const d = emptyPatient();
@@ -187,7 +221,8 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
       data ? "Sin citas este día." : "",
       data && data.offline ? " · Sin conexión: muestro la última copia guardada." : ""),
     citas.map((c) => {
-      const f = fichaPara(c);
+      const fs = fichasPara(c);
+      const f = fs.length === 1 ? fs[0] : null;
       return h("div", { key: c.id, style: { ...S.card, marginBottom: 10, display: "grid", gridTemplateColumns: "72px minmax(0,1fr)", gap: 12 } },
         h("div", null,
           h("div", { style: { fontSize: 20, fontWeight: 700, lineHeight: 1.1 } }, c.hora || "—"),
@@ -199,9 +234,18 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
             c.estado ? h("span", { style: { color: "#B3402A" } }, (c.tratamiento ? " · " : "") + c.estado) : null,
             f ? h("span", { style: { color: "#16606B" } }, ((c.tratamiento || c.estado) ? " · " : "") + "ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
           c.comentario ? h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 4 } }, c.comentario) : null,
+          fs.length > 1 && h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 8 } }, "Hay " + fs.length + " fichas parecidas. ¿Cuál es?"),
           h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 } },
             f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => onOpen(f.id) }, "Abrir ficha")
-              : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crear(c) }, "Crear ficha"))));
+              : fs.length > 1 ? fs.map((e) => h("button", { key: e.id, className: "btn-ghost", style: { padding: "7px 12px" }, onClick: () => vincular(c, e) }, e.nombre + (e.rut ? " · " + e.rut : "")))
+              : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crear(c) }, "Crear ficha"),
+            !f && h("button", { className: "btn-ghost", style: { padding: "7px 14px" }, onClick: () => { setBuscar(buscar === c.id ? null : c.id); setQ(""); } }, "Buscar ficha")),
+          buscar === c.id && h("div", { style: { marginTop: 10 } },
+            h("input", { style: S.input, autoFocus: true, value: q, placeholder: "Apellido, nombre o RUT", onChange: (e) => setQ(e.target.value) }),
+            h("div", { style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 8 } },
+              q.trim().length >= 2 && (resultados(q).length
+                ? resultados(q).map((e) => h("button", { key: e.id, className: "btn-ghost", style: { textAlign: "left" }, onClick: () => vincular(c, e) }, e.nombre + (e.rut ? " · " + e.rut : "")))
+                : h("div", { style: { fontSize: 13, color: "#66716F" } }, "No encuentro fichas con ese nombre."))))));
     }),
     h("div", { style: { textAlign: "center", marginTop: 20 } },
       h("button", { className: "link-drive", onClick: () => { setElegir(true); cargarLista(); } }, "cambiar calendario")));
