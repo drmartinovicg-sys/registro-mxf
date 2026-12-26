@@ -160,6 +160,8 @@ const emptyPatient = () => ({
   notas: "",
   evoluciones: [],
   photoIds: [],
+  fileIds: [],
+  dentalinkId: null,
   driveFolder: null,
   creado: todayISO(),
   soloContacto: false
@@ -211,6 +213,7 @@ function App() {
     cirugia: p.cirugia,
     fechaCirugia: p.fechaCirugia,
     nFotos: p.photoIds.length,
+    dentalinkId: p.dentalinkId || null,
     nEvo: p.evoluciones.length
   });
   const savePatient = async raw => {
@@ -238,6 +241,7 @@ function App() {
   const deletePatient = async p => {
     if (!window.confirm(`¿Eliminar la ficha de ${p.nombre}? Esta acción es permanente.`)) return;
     for (const pid of p.photoIds) await sDel(`mxf-ph:${p.id}:${pid}`);
+    for (const fid of p.fileIds || []) await sDel(`mxf-f:${p.id}:${fid}`);
     await sDel(`mxf-p:${p.id}`);
     await saveIndex(index.filter(e => e.id !== p.id));
     setScreen("list");
@@ -285,9 +289,18 @@ function App() {
         const ph = await sGet(`mxf-ph:${p.id}:${pid}`);
         if (ph) photos.push(ph);
       }
+      const files = [];
+      for (const fid of p.fileIds || []) {
+        const f = await sGet(`mxf-f:${p.id}:${fid}`);
+        if (f) {
+          const { blob, ...meta } = f;
+          files.push(meta);
+        }
+      }
       out.patients.push({
         ...p,
-        _photos: photos
+        _photos: photos,
+        _files: files
       });
     }
     const blob = new Blob([JSON.stringify(out)], {
@@ -314,8 +327,17 @@ function App() {
         const rec = {
           ...p
         };
+        const files = p._files || [];
         delete rec._photos;
+        delete rec._files;
         rec.photoIds = photos.map(ph => ph.id);
+        const keepFiles = [];
+        for (const f of files) {
+          const cur = await sGet(`mxf-f:${rec.id}:${f.id}`);
+          if (!cur) await sSet(`mxf-f:${rec.id}:${f.id}`, f);
+          keepFiles.push(f.id);
+        }
+        rec.fileIds = keepFiles;
         for (const ph of photos) await sSet(`mxf-ph:${rec.id}:${ph.id}`, ph);
         await sSet(`mxf-p:${rec.id}`, rec);
         idx = [indexEntry(rec), ...idx.filter(e => e.id !== rec.id)];
@@ -353,7 +375,13 @@ function App() {
       marginLeft: 8
     },
     onClick: () => setScreen("panel")
-  }, "Panel"), screen !== "list" && /*#__PURE__*/React.createElement("button", {
+  }, "Panel"), screen === "list" && /*#__PURE__*/React.createElement("button", {
+    className: "btn-ghost",
+    style: {
+      marginLeft: 8
+    },
+    onClick: () => setScreen("agenda")
+  }, "Agenda"), screen !== "list" && /*#__PURE__*/React.createElement("button", {
     className: "btn-ghost",
     onClick: () => {
       setScreen("list");
@@ -431,6 +459,15 @@ function App() {
   }), !loading && screen === "panel" && /*#__PURE__*/React.createElement(PanelComercial, {
     index: index,
     notify: notify
+  }), !loading && screen === "agenda" && /*#__PURE__*/React.createElement(AgendaScreen, {
+    index: index,
+    notify: notify,
+    onOpen: openPatient,
+    onNew: d => {
+      setPatient(null);
+      setEditDraft(d);
+      setScreen("form");
+    }
   })), toast && /*#__PURE__*/React.createElement("div", {
     style: S.toast
   }, toast));
@@ -927,7 +964,7 @@ function PatientView({
     style: S.alertBox
   }, patient.alergias && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, "Alergias:"), " ", patient.alergias), patient.antecedentes && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, "Antecedentes:"), " ", patient.antecedentes), patient.medicamentos && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, "Fármacos:"), " ", patient.medicamentos))), /*#__PURE__*/React.createElement("div", {
     style: S.tabRow
-  }, [["ficha", "Ficha"], ["evo", `Evoluciones (${patient.evoluciones.length})`], ["fotos", `Fotos e imágenes (${patient.photoIds.length})`]].map(([id, label]) => /*#__PURE__*/React.createElement("button", {
+  }, [["ficha", "Ficha"], ["evo", `Evoluciones (${patient.evoluciones.length})`], ["fotos", `Fotos e imágenes (${patient.photoIds.length})`], ["archivos", `Planificación (${(patient.fileIds || []).length})`]].map(([id, label]) => /*#__PURE__*/React.createElement("button", {
     key: id,
     className: tab === id ? "tab tab-on" : "tab",
     onClick: () => setTab(id)
@@ -937,6 +974,10 @@ function PatientView({
     patient: patient,
     onUpdate: onUpdate
   }), tab === "fotos" && /*#__PURE__*/React.createElement(FotosTab, {
+    patient: patient,
+    onUpdate: onUpdate,
+    notify: notify
+  }), tab === "archivos" && /*#__PURE__*/React.createElement(FilesTab, {
     patient: patient,
     onUpdate: onUpdate,
     notify: notify
@@ -1761,7 +1802,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v12";
+const APP_VERSION = "v13";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {

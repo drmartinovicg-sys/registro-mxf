@@ -264,6 +264,34 @@ window.Drive = (function () {
     return r.json();
   }
 
+  // Archivos grandes (presentaciones): subida reanudable de Drive, sin pasar a base64.
+  async function uploadBlob(folderId, name, blob, mime) {
+    if (!folderId) throw new Error("sin carpeta de destino");
+    const t = await getToken(false);
+    if (!t) throw new Error("sin token");
+    const type = mime || blob.type || "application/octet-stream";
+    const init = await fetch(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink",
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + t,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": type,
+        },
+        body: JSON.stringify({ name, parents: [folderId] }),
+      }
+    );
+    if (init.status === 401) { token = null; tokenExp = 0; emit(); throw new Error("token vencido"); }
+    if (!init.ok) throw new Error("inicio de subida " + init.status);
+    const loc = init.headers.get("Location");
+    if (!loc) throw new Error("Drive no entregó la dirección de subida");
+    const r = await fetch(loc, { method: "PUT", headers: { "Content-Type": type }, body: blob });
+    if (r.status === 401) { token = null; tokenExp = 0; emit(); throw new Error("token vencido"); }
+    if (!r.ok) throw new Error("subida " + r.status);
+    return r.json();
+  }
+
   /* ---------- diagnóstico ---------- */
   async function diagnose() {
     const log = [];
@@ -339,6 +367,14 @@ window.Drive = (function () {
     emit();
   }
 
+  async function enqueueFile(patientId, fileId) {
+    const q = (await DB.get("mxf-drive-queue")) || [];
+    if (!q.some((x) => x.fileId === fileId)) q.push({ patientId, fileId });
+    await DB.set("mxf-drive-queue", q);
+    pending = q.length;
+    emit();
+  }
+
   async function flush(notify) {
     if (flushing) return;
     let q = (await DB.get("mxf-drive-queue")) || [];
@@ -351,8 +387,9 @@ window.Drive = (function () {
       while (q.length) {
         const job = q[0];
         const patient = await DB.get(`mxf-p:${job.patientId}`);
-        const photo = await DB.get(`mxf-ph:${job.patientId}:${job.photoId}`);
-        if (!patient || !photo) { q.shift(); continue; }
+        const photo = job.fileId ? null : await DB.get(`mxf-ph:${job.patientId}:${job.photoId}`);
+        const archivo = job.fileId ? await DB.get(`mxf-f:${job.patientId}:${job.fileId}`) : null;
+        if (!patient || (!photo && !archivo) || (archivo && !archivo.blob)) { q.shift(); continue; }
 
         let folder = patient.driveFolder;
         if (!folder || !folder.id) {
@@ -367,10 +404,20 @@ window.Drive = (function () {
           await DB.set(`mxf-p:${job.patientId}`, { ...patient, driveFolder: folder });
         }
 
+        if (archivo) {
+          const stampF = (archivo.fecha || "").replace(/-/g, "");
+          const res = await uploadBlob(folder.id, `${stampF}_${archivo.nombre}`, archivo.blob, archivo.tipo);
+          const actual = await DB.get(`mxf-f:${job.patientId}:${job.fileId}`);
+          if (actual) await DB.set(`mxf-f:${job.patientId}:${job.fileId}`, {
+            ...actual,
+            driveFile: { id: res.id, url: res.webViewLink || `https://drive.google.com/file/d/${res.id}/view` },
+          });
+        } else {
         const stamp = (photo.fecha || "").replace(/-/g, "");
         const ext = (photo.nombre || "").split(".").pop() || "jpg";
         const nombreArchivo = `${stamp}_${photo.tag.replace(/[^\wáéíóúñ-]/gi, "")}_${photo.id}.${ext}`;
         await uploadImage(folder.id, nombreArchivo, photo.data);
+        }
 
         q.shift();
         subidas++;
@@ -378,7 +425,7 @@ window.Drive = (function () {
         pending = q.length;
         emit();
       }
-      if (subidas && notify) notify(`${subidas} ${subidas === 1 ? "imagen subida" : "imágenes subidas"} a Drive`);
+      if (subidas && notify) notify(`${subidas} ${subidas === 1 ? "archivo subido" : "archivos subidos"} a Drive`);
     } catch (e) {
       console.error("Drive flush", e);
       await DB.set("mxf-drive-queue", q);
@@ -390,6 +437,6 @@ window.Drive = (function () {
 
   return {
     init, status, onChange, saveClientId, connect, disconnect,
-    folderForPatient, enqueue, flush, diagnose, ensureAllCategories, ensureBranch,
+    folderForPatient, enqueue, enqueueFile, flush, diagnose, ensureAllCategories, ensureBranch,
   };
 })();
