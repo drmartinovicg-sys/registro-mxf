@@ -47,7 +47,7 @@ window.Agenda = (function () {
     const desc = String(e.description || "");
     const ds = desc.match(/Agendamiento de servicio:\s*([^\n]+)/i);
     if (!tratamiento && ds) tratamiento = ds[1].trim();
-    const nota = ds ? "" : desc.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+    const nota = ds ? "" : desc.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ").trim();
     return {
       id: e.id,
       paciente: titulo || "(sin nombre)",
@@ -56,6 +56,7 @@ window.Agenda = (function () {
       estado: e.status === "tentative" ? "Por confirmar" : "",
       tratamiento,
       comentario: nota,
+      motivo: [tratamiento, nota && xNorm(nota) !== xNorm(tratamiento) ? nota : ""].filter(Boolean).join(" · "),
     };
   }
   async function agenda(cal, fecha) {
@@ -135,11 +136,15 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
   const [buscar, setBuscar] = useState(null);
   const [q, setQ] = useState("");
   useEffect(() => { DB.get("mxf-cal-links").then((l) => setLinks(l || {})); }, []);
+  const abrir = (c, id) => {
+    window.MXF_CITA = { id, fecha, hora: c.hora, motivo: c.motivo };
+    onOpen(id);
+  };
   const vincular = async (c, e) => {
     const l = { ...links, [xNorm(c.paciente)]: e.id };
     setLinks(l); await DB.set("mxf-cal-links", l);
     setBuscar(null); setQ("");
-    onOpen(e.id);
+    abrir(c, e.id);
   };
   const fichasPara = (c) => {
     const n = xNorm(c.paciente);
@@ -169,6 +174,7 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
   const crear = (c) => {
     const d = emptyPatient();
     d.nombre = c.paciente; d.procedencia = "consulta";
+    if (c.motivo) d.notas = "Motivo de la cita del " + xLong(fecha) + ": " + c.motivo;
     onNew(d);
   };
 
@@ -229,14 +235,15 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
           h("div", { style: { fontSize: 12, color: "#66716F" } }, c.horaFin ? "hasta " + c.horaFin : "")),
         h("div", null,
           h("div", { style: { fontWeight: 650, fontSize: 15 } }, c.paciente),
-          h("div", { style: { fontSize: 13, marginTop: 2 } },
-            c.tratamiento ? h("span", { style: { color: "#66716F" } }, c.tratamiento) : null,
-            c.estado ? h("span", { style: { color: "#B3402A" } }, (c.tratamiento ? " · " : "") + c.estado) : null,
-            f ? h("span", { style: { color: "#16606B" } }, ((c.tratamiento || c.estado) ? " · " : "") + "ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
-          c.comentario ? h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 4 } }, c.comentario) : null,
+          h("div", { style: { fontSize: 15, marginTop: 4, whiteSpace: "pre-wrap" } },
+            h("span", { style: { color: "#66716F" } }, "Viene a: "),
+            h("span", { style: { fontWeight: 600 } }, c.motivo || "sin motivo en la agenda")),
+          (c.estado || f) && h("div", { style: { fontSize: 13, marginTop: 4 } },
+            c.estado ? h("span", { style: { color: "#B3402A" } }, c.estado) : null,
+            f ? h("span", { style: { color: "#16606B" } }, (c.estado ? " · " : "") + "ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
           fs.length > 1 && h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 8 } }, "Hay " + fs.length + " fichas parecidas. ¿Cuál es?"),
           h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 } },
-            f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => onOpen(f.id) }, "Abrir ficha")
+            f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => abrir(c, f.id) }, "Abrir ficha")
               : fs.length > 1 ? fs.map((e) => h("button", { key: e.id, className: "btn-ghost", style: { padding: "7px 12px" }, onClick: () => vincular(c, e) }, e.nombre + (e.rut ? " · " + e.rut : "")))
               : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crear(c) }, "Crear ficha"),
             !f && h("button", { className: "btn-ghost", style: { padding: "7px 14px" }, onClick: () => { setBuscar(buscar === c.id ? null : c.id); setQ(""); } }, "Buscar ficha")),
@@ -249,6 +256,15 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
     }),
     h("div", { style: { textAlign: "center", marginTop: 20 } },
       h("button", { className: "link-drive", onClick: () => { setElegir(true); cargarLista(); } }, "cambiar calendario")));
+}
+
+/* ---------- motivo de la cita dentro de la ficha ---------- */
+function CitaBanner({ patient }) {
+  const c = window.MXF_CITA;
+  if (!c || c.id !== patient.id) return null;
+  return h("div", { style: { ...S.card, marginBottom: 12, borderLeft: "4px solid #16606B" } },
+    h("div", { style: { fontSize: 13, color: "#66716F" } }, "Cita " + (c.fecha === xIso(new Date()) ? "de hoy" : "del " + xLong(c.fecha)) + (c.hora ? " a las " + c.hora : "")),
+    h("div", { style: { fontSize: 16, fontWeight: 600, marginTop: 2, whiteSpace: "pre-wrap" } }, "Viene a: " + (c.motivo || "sin motivo en la agenda")));
 }
 
 /* ---------- archivos de planificación ---------- */

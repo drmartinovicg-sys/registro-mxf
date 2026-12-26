@@ -858,7 +858,9 @@ function PatientView({
   const [tab, setTab] = useState("ficha");
   const cat = catById(patient.catDx);
   const a = age(patient.nacimiento);
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", null, typeof CitaBanner === "function" && /*#__PURE__*/React.createElement(CitaBanner, {
+    patient: patient
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       ...S.card,
       borderTop: `4px solid ${cat.color}`,
@@ -1802,7 +1804,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v16";
+const APP_VERSION = "v17";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
