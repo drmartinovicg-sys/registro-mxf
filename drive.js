@@ -9,6 +9,7 @@
    ============================================================ */
 window.Drive = (function () {
   const SCOPE = "https://www.googleapis.com/auth/drive.file";
+  const CAL_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
   const ROOT_NAME = "Registro Clínico MXF";
   const FOLDER_MIME = "application/vnd.google-apps.folder";
 
@@ -16,6 +17,7 @@ window.Drive = (function () {
   let tokenClient = null;
   let token = null;
   let tokenExp = 0;
+  let scopes = "";
   let pending = 0;
   let flushing = false;
   let listener = null;
@@ -57,7 +59,7 @@ window.Drive = (function () {
   }
 
   /* ---------- token ---------- */
-  function requestToken(interactive) {
+  function requestToken(interactive, extraScope) {
     return new Promise((res) => {
       if (!tokenClient) return res(null);
       let hecho = false;
@@ -72,13 +74,16 @@ window.Drive = (function () {
         if (r.error || !r.access_token) return cerrar(null);
         token = r.access_token;
         tokenExp = Date.now() + (r.expires_in ? r.expires_in * 1000 : 3600000) - 60000;
-        DB.set("mxf-drive-token", { token, tokenExp });
+        scopes = r.scope || (extraScope ? SCOPE + " " + extraScope : SCOPE);
+        DB.set("mxf-drive-token", { token, tokenExp, scopes });
         emit();
         cerrar(token);
       };
 
       try {
-        tokenClient.requestAccessToken({ prompt: interactive ? "" : "none" });
+        const cfg = { prompt: interactive ? "" : "none" };
+        if (extraScope) cfg.scope = SCOPE + " " + extraScope;
+        tokenClient.requestAccessToken(cfg);
       } catch {
         clearTimeout(limite);
         cerrar(null);
@@ -99,7 +104,7 @@ window.Drive = (function () {
   async function init() {
     clientId = await DB.get("mxf-drive-clientid");
     const saved = await DB.get("mxf-drive-token");
-    if (saved && saved.tokenExp > Date.now()) { token = saved.token; tokenExp = saved.tokenExp; }
+    if (saved && saved.tokenExp > Date.now()) { token = saved.token; tokenExp = saved.tokenExp; scopes = saved.scopes || ""; }
     const q = (await DB.get("mxf-drive-queue")) || [];
     pending = q.length;
     if (clientId) {
@@ -135,6 +140,33 @@ window.Drive = (function () {
     token = null; tokenExp = 0;
     DB.del("mxf-drive-token");
     emit();
+  }
+
+  /* ---------- calendario (solo lectura) ---------- */
+  const hasCal = () => !!(token && Date.now() < tokenExp && scopes.includes(CAL_SCOPE));
+  async function calToken(interactive) {
+    if (hasCal()) return token;
+    if (!clientId) return null;
+    if (!tokenClient) { try { await gisReady(); buildClient(); } catch { return null; } }
+    let t = await requestToken(false, CAL_SCOPE);
+    if ((!t || !hasCal()) && interactive) t = await requestToken(true, CAL_SCOPE);
+    return hasCal() ? t : null;
+  }
+  async function calApi(path) {
+    const t = await calToken(false);
+    if (!t) { const e = new Error("calendar-permiso"); e.code = "permiso"; throw e; }
+    const r = await fetch("https://www.googleapis.com/calendar/v3/" + path, { headers: { Authorization: "Bearer " + t } });
+    if (r.status === 401) { scopes = ""; const e = new Error("calendar-permiso"); e.code = "permiso"; throw e; }
+    if (r.status === 403) {
+      let j = null; try { j = await r.json(); } catch { /* ok */ }
+      const txt = JSON.stringify(j || {});
+      if (/accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(txt)) {
+        const e = new Error("calendar-api"); e.code = "api"; throw e;
+      }
+      scopes = ""; const e = new Error("calendar-permiso"); e.code = "permiso"; throw e;
+    }
+    if (!r.ok) throw new Error("Google Calendar respondió " + r.status);
+    return r.json();
   }
 
   /* ---------- llamadas a la API ---------- */
@@ -436,7 +468,7 @@ window.Drive = (function () {
   }
 
   return {
-    init, status, onChange, saveClientId, connect, disconnect,
+    init, status, onChange, saveClientId, connect, disconnect, calToken, calApi,
     folderForPatient, enqueue, enqueueFile, flush, diagnose, ensureAllCategories, ensureBranch,
   };
 })();

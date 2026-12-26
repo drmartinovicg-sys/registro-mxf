@@ -1,6 +1,6 @@
 /* ============================================================
-   Extras v13
-   - Agenda del día desde Dentalink (vía puente en Google Apps Script)
+   Extras v14
+   - Agenda del día: Google Calendar donde Dentalink copia las citas
    - Archivos de planificación (PPT, PPTX, Keynote, PDF) en la ficha
    Se carga antes de app.js; usa sus utilidades solo al dibujar.
    ============================================================ */
@@ -23,133 +23,149 @@ const xLong = (s) => { const d = xParse(s); return `${X_DIAS[d.getDay()]} ${d.ge
 const xSize = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 const pick = (o, ...ks) => { for (const k of ks) if (o && o[k] != null && o[k] !== "") return o[k]; return ""; };
 
-/* ---------- puente Dentalink ---------- */
-window.Dentalink = (function () {
-  async function config() {
-    return { url: (await DB.get("mxf-dl-url")) || "", key: (await DB.get("mxf-dl-key")) || "" };
+/* ---------- agenda desde Google Calendar (sincronizado por Dentalink) ---------- */
+window.Agenda = (function () {
+  const tz = "America/Santiago";
+  async function calendarios() {
+    const j = await Drive.calApi("users/me/calendarList?minAccessRole=reader&maxResults=250");
+    return (j.items || []).map((c) => ({ id: c.id, nombre: c.summaryOverride || c.summary || c.id }));
   }
-  async function save(url, key) {
-    await DB.set("mxf-dl-url", url.trim());
-    await DB.set("mxf-dl-key", key.trim());
+  async function elegido() { return (await DB.get("mxf-cal-id")) || null; }
+  async function elegir(cal) { await DB.set("mxf-cal-id", cal); }
+  function sugerido(lista) {
+    return lista.find((c) => /dentalink/i.test(c.nombre)) || lista.find((c) => /dental|mys|cl[ií]nica/i.test(c.nombre)) || null;
   }
-  async function call(params) {
-    const { url, key } = await config();
-    if (!url) throw new Error("Falta configurar el puente con Dentalink.");
-    const qs = new URLSearchParams({ ...params, k: key }).toString();
-    let r;
-    try { r = await fetch(url + (url.includes("?") ? "&" : "?") + qs, { redirect: "follow" }); }
-    catch (e) { throw new Error("No se pudo conectar con el puente. Revisa tu conexión o la dirección del puente."); }
-    let j;
-    try { j = await r.json(); } catch (e) { throw new Error("El puente no respondió como se esperaba. Revisa que esté publicado con acceso «Cualquier persona»."); }
-    if (!j || j.ok === false) throw new Error((j && j.error) || "Dentalink no respondió.");
-    return j;
+  const hhmm = (iso) => { const m = String(iso || "").match(/T(\d{2}:\d{2})/); return m ? m[1] : ""; };
+  function normEvento(e) {
+    let titulo = String(e.summary || "").replace(/\s+/g, " ").trim();
+    let tratamiento = "";
+    const m = titulo.match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (m) { tratamiento = m[1].trim(); titulo = m[2].trim(); }
+    const desc = String(e.description || "");
+    const ds = desc.match(/Agendamiento de servicio:\s*([^\n]+)/i);
+    if (!tratamiento && ds) tratamiento = ds[1].trim();
+    const nota = ds ? "" : desc.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+    return {
+      id: e.id,
+      paciente: titulo || "(sin nombre)",
+      hora: e.start && e.start.dateTime ? hhmm(e.start.dateTime) : "Día",
+      horaFin: e.end && e.end.dateTime ? hhmm(e.end.dateTime) : "",
+      estado: e.status === "tentative" ? "Por confirmar" : "",
+      tratamiento,
+      comentario: nota,
+    };
   }
-  async function agenda(fecha) {
-    const cache = await DB.get("mxf-dl-agenda:" + fecha);
+  async function agenda(cal, fecha) {
+    const key = "mxf-cal-agenda:" + fecha;
+    const cache = await DB.get(key);
     try {
-      const j = await call({ accion: "agenda", fecha });
-      const citas = (j.citas || []).map(normCita).sort((a, b) => a.hora.localeCompare(b.hora));
-      await DB.set("mxf-dl-agenda:" + fecha, { citas, at: Date.now() });
+      const d = xParse(fecha);
+      const off = -d.getTimezoneOffset();
+      const sg = off >= 0 ? "+" : "-";
+      const z = sg + String(Math.floor(Math.abs(off) / 60)).padStart(2, "0") + ":" + String(Math.abs(off) % 60).padStart(2, "0");
+      const qs = new URLSearchParams({
+        timeMin: fecha + "T00:00:00" + z, timeMax: xAddDays(fecha, 1) + "T00:00:00" + z,
+        singleEvents: "true", orderBy: "startTime", maxResults: "250", timeZone: tz,
+      }).toString();
+      const j = await Drive.calApi("calendars/" + encodeURIComponent(cal) + "/events?" + qs);
+      const citas = (j.items || []).filter((e) => e.status !== "cancelled").map(normEvento);
+      await DB.set(key, { citas, at: Date.now() });
       return { citas, at: Date.now(), offline: false };
     } catch (e) {
+      if (e.code) throw e;
       if (cache) return { ...cache, offline: true, error: e.message };
       throw e;
     }
   }
-  async function paciente(id) {
-    const j = await call({ accion: "paciente", id: String(id) });
-    return j.paciente || {};
-  }
-  function normCita(c) {
-    return {
-      id: pick(c, "id", "id_cita"),
-      idPaciente: pick(c, "id_paciente"),
-      paciente: pick(c, "nombre_social_paciente", "nombre_paciente", "paciente"),
-      fecha: pick(c, "fecha"),
-      hora: String(pick(c, "hora_inicio", "hora")).slice(0, 5),
-      horaFin: String(pick(c, "hora_fin")).slice(0, 5),
-      duracion: pick(c, "duracion", "duracion_min"),
-      estado: pick(c, "estado_cita", "estado"),
-      tratamiento: pick(c, "nombre_tratamiento"),
-      comentario: pick(c, "comentarios", "comentario"),
-    };
-  }
-  return { config, save, agenda, paciente };
+  return { calendarios, elegido, elegir, sugerido, agenda };
 })();
 
 /* ---------- pantalla Agenda ---------- */
-function estadoColor(e) {
-  const n = xNorm(e);
-  if (n.includes("atendid")) return "#2F6B3A";
-  if (n.includes("no asist") || n.includes("anul")) return "#B3402A";
-  if (n.includes("confirm")) return "#3B4E8C";
-  return "#66716F";
-}
 function AgendaScreen({ index, onOpen, onNew, notify }) {
-  const [cfg, setCfg] = useState(null);
+  const [cal, setCal] = useState(undefined);
+  const [lista, setLista] = useState(null);
   const [fecha, setFecha] = useState(xIso(new Date()));
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
+  const [need, setNeed] = useState("");
   const [busy, setBusy] = useState(false);
-  const [editCfg, setEditCfg] = useState(false);
-  const [url, setUrl] = useState("");
-  const [key, setKey] = useState("");
+  const [elegir, setElegir] = useState(false);
+  const driveOk = Drive.status().state !== "nosetup";
 
-  useEffect(() => { Dentalink.config().then((c) => { setCfg(c); setUrl(c.url); setKey(c.key); }); }, []);
-  const load = async (f) => {
-    setBusy(true); setErr(""); setData(null);
-    try { setData(await Dentalink.agenda(f)); }
-    catch (e) { setErr(e.message); }
+  const fallo = (e) => {
+    if (e.code === "permiso") setNeed("permiso");
+    else if (e.code === "api") setNeed("api");
+    else setErr(e.message || "No pude leer el calendario.");
+  };
+  const cargarLista = async () => {
+    setBusy(true); setErr(""); setNeed("");
+    try {
+      const l = await Agenda.calendarios();
+      setLista(l);
+      const s = Agenda.sugerido(l);
+      if (!cal && s && !elegir) { await Agenda.elegir(s.id); setCal(s.id); }
+      else setElegir(true);
+    } catch (e) { fallo(e); }
     setBusy(false);
   };
-  useEffect(() => { if (cfg && cfg.url && !editCfg) load(fecha); }, [cfg, fecha, editCfg]);
+  const load = async (f) => {
+    setBusy(true); setErr(""); setNeed(""); setData(null);
+    try { setData(await Agenda.agenda(cal, f)); }
+    catch (e) { fallo(e); }
+    setBusy(false);
+  };
+  useEffect(() => { Agenda.elegido().then((c) => setCal(c)); }, []);
+  useEffect(() => {
+    if (cal === undefined || !driveOk) return;
+    if (!cal) cargarLista(); else if (!elegir) load(fecha);
+  }, [cal, fecha, elegir]);
+
+  const permitir = async () => {
+    const t = await Drive.calToken(true);
+    if (!t) { notify("Google no dio el permiso. Inténtalo otra vez."); return; }
+    setNeed("");
+    if (!cal) cargarLista(); else load(fecha);
+  };
 
   const fichaPara = (c) => {
     const n = xNorm(c.paciente);
-    return index.find((e) => e.dentalinkId && String(e.dentalinkId) === String(c.idPaciente)) ||
-           index.find((e) => xNorm(e.nombre) === n) || null;
+    return index.find((e) => xNorm(e.nombre) === n) || null;
   };
-  const crear = async (c) => {
-    notify("Trayendo datos de Dentalink…");
+  const crear = (c) => {
     const d = emptyPatient();
-    d.nombre = c.paciente; d.dentalinkId = c.idPaciente; d.procedencia = "consulta";
-    try {
-      const p = await Dentalink.paciente(c.idPaciente);
-      const nom = [pick(p, "nombre"), pick(p, "apellidos")].filter(Boolean).join(" ");
-      if (nom) d.nombre = nom;
-      if (pick(p, "rut")) d.rut = xFmtRut(pick(p, "rut"));
-      d.telefono = pick(p, "celular", "telefono") || d.telefono;
-      d.correo = pick(p, "email") || d.correo;
-      const fn = String(pick(p, "fecha_nacimiento")).slice(0, 10);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(fn)) d.nacimiento = fn;
-      const sx = xNorm(pick(p, "sexo"));
-      if (sx.startsWith("m")) d.sexo = "Masculino"; else if (sx.startsWith("f")) d.sexo = "Femenino";
-    } catch (e) { notify("No pude traer los datos: " + e.message); }
+    d.nombre = c.paciente; d.procedencia = "consulta";
     onNew(d);
   };
 
-  if (!cfg) return h("div", { style: S.loading }, "Cargando…");
+  if (cal === undefined) return h("div", { style: S.loading }, "Cargando…");
 
-  if (!cfg.url || editCfg) {
-    return h("div", { style: S.card },
-      h("div", { style: S.cardTitle }, "Conectar con Dentalink"),
-      h("div", { style: { fontSize: 14, marginBottom: 12, lineHeight: 1.5 } },
-        "La agenda llega a través de un puente en tu cuenta de Google, que guarda tu clave de Dentalink fuera de la app. Pega aquí la dirección del puente y la clave que definiste en él."),
-      h(Field, { label: "Dirección del puente (termina en /exec)" },
-        h("input", { style: S.input, value: url, onChange: (e) => setUrl(e.target.value), placeholder: "https://script.google.com/macros/s/…/exec" })),
-      h("div", { style: { height: 10 } }),
-      h(Field, { label: "Clave de la app" },
-        h("input", { style: S.input, value: key, onChange: (e) => setKey(e.target.value), autoComplete: "off" })),
-      h("div", { style: { display: "flex", gap: 10, marginTop: 14, flexWrap: "wrap" } },
-        h("button", { className: "btn-primary", disabled: !url.trim().startsWith("https://script.google.com/"),
-          onClick: async () => { await Dentalink.save(url, key); const c = await Dentalink.config(); setCfg(c); setEditCfg(false); notify("Puente guardado"); } }, "Guardar"),
-        cfg.url && h("button", { className: "btn-ghost", onClick: () => setEditCfg(false) }, "Cancelar")));
+  const caja = (titulo, texto, ...extra) => h("div", { style: S.card },
+    h("div", { style: S.cardTitle }, titulo),
+    h("div", { style: { fontSize: 14, lineHeight: 1.5, marginBottom: 12 } }, texto),
+    ...extra);
+
+  if (!driveOk) return caja("Agenda de Dentalink",
+    "La agenda se lee desde tu Google Calendar, donde Dentalink copia tus citas. Primero conecta la app con Google en la barra de Drive.");
+
+  if (need === "permiso") return caja("Permiso para ver tu calendario",
+    "Para mostrar tu agenda, la app necesita leer tu Google Calendar. Solo lectura: no cambia ni borra nada.",
+    h("button", { className: "btn-primary", onClick: permitir }, "Dar permiso"));
+
+  if (need === "api") return caja("Falta activar Google Calendar",
+    "Tu proyecto de Google todavía no tiene activado el servicio de Google Calendar. Actívalo una vez en la consola de Google Cloud (Google Calendar API → Habilitar) y luego toca Reintentar.",
+    h("button", { className: "btn-primary", onClick: () => { setNeed(""); cal ? load(fecha) : cargarLista(); } }, "Reintentar"));
+
+  if (!cal || elegir) {
+    return caja("¿Qué calendario es tu agenda de Dentalink?",
+      busy ? "Buscando tus calendarios…" : err ? err : "Elige el calendario donde Dentalink copia tus citas.",
+      lista && h("div", { style: { display: "flex", flexDirection: "column", gap: 8 } },
+        lista.map((c) => h("button", { key: c.id, className: c.id === cal ? "btn-primary" : "btn-ghost", style: { textAlign: "left" },
+          onClick: async () => { await Agenda.elegir(c.id); setCal(c.id); setElegir(false); } }, c.nombre))),
+      !lista && !busy && h("button", { className: "btn-primary", onClick: cargarLista }, "Buscar calendarios"));
   }
 
   const hoy = xIso(new Date());
   const citas = (data && data.citas) || [];
-  const resumen = {};
-  citas.forEach((c) => { resumen[c.estado || "Sin estado"] = (resumen[c.estado || "Sin estado"] || 0) + 1; });
 
   return h("div", null,
     h("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 6 } },
@@ -160,29 +176,30 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
       h("button", { className: "btn-ghost", disabled: busy, onClick: () => load(fecha) }, "Actualizar")),
     h("div", { style: { fontSize: 24, fontWeight: 700, margin: "10px 0 2px" } }, (fecha === hoy ? "Hoy, " : "") + xLong(fecha)),
     h("div", { style: { color: "#66716F", fontSize: 14, marginBottom: 14 } },
-      busy ? "Consultando Dentalink…" :
+      busy ? "Leyendo la agenda…" :
       err ? err :
-      citas.length ? `${citas.length} ${citas.length === 1 ? "cita" : "citas"} · ` + Object.entries(resumen).map(([k, v]) => `${v} ${String(k).toLowerCase()}`).join(" · ") :
+      citas.length ? `${citas.length} ${citas.length === 1 ? "cita" : "citas"}` :
       data ? "Sin citas este día." : "",
       data && data.offline ? " · Sin conexión: muestro la última copia guardada." : ""),
     citas.map((c) => {
       const f = fichaPara(c);
-      return h("div", { key: c.id || c.hora + c.paciente, style: { ...S.card, marginBottom: 10, display: "grid", gridTemplateColumns: "72px minmax(0,1fr)", gap: 12 } },
+      return h("div", { key: c.id, style: { ...S.card, marginBottom: 10, display: "grid", gridTemplateColumns: "72px minmax(0,1fr)", gap: 12 } },
         h("div", null,
           h("div", { style: { fontSize: 20, fontWeight: 700, lineHeight: 1.1 } }, c.hora || "—"),
           h("div", { style: { fontSize: 12, color: "#66716F" } }, c.horaFin ? "hasta " + c.horaFin : "")),
         h("div", null,
           h("div", { style: { fontWeight: 650, fontSize: 15 } }, c.paciente),
           h("div", { style: { fontSize: 13, marginTop: 2 } },
-            c.estado && h("span", { style: { color: estadoColor(c.estado), fontWeight: 600 } }, c.estado),
-            c.tratamiento ? h("span", { style: { color: "#66716F" } }, " · " + c.tratamiento) : null,
-            f ? h("span", { style: { color: "#16606B" } }, " · ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
+            c.tratamiento ? h("span", { style: { color: "#66716F" } }, c.tratamiento) : null,
+            c.estado ? h("span", { style: { color: "#B3402A" } }, (c.tratamiento ? " · " : "") + c.estado) : null,
+            f ? h("span", { style: { color: "#16606B" } }, ((c.tratamiento || c.estado) ? " · " : "") + "ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
+          c.comentario ? h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 4 } }, c.comentario) : null,
           h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 } },
             f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => onOpen(f.id) }, "Abrir ficha")
               : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crear(c) }, "Crear ficha"))));
     }),
     h("div", { style: { textAlign: "center", marginTop: 20 } },
-      h("button", { className: "link-drive", onClick: () => setEditCfg(true) }, "configurar puente Dentalink")));
+      h("button", { className: "link-drive", onClick: () => { setElegir(true); cargarLista(); } }, "cambiar calendario")));
 }
 
 /* ---------- archivos de planificación ---------- */
