@@ -88,13 +88,14 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [need, setNeed] = useState("");
+  const [proyecto, setProyecto] = useState("");
   const [busy, setBusy] = useState(false);
   const [elegir, setElegir] = useState(false);
   const driveOk = Drive.status().state !== "nosetup";
 
   const fallo = (e) => {
     if (e.code === "permiso") setNeed("permiso");
-    else if (e.code === "api") setNeed("api");
+    else if (e.code === "api") { setNeed("api"); setProyecto(e.proyecto || ""); }
     else setErr(e.message || "No pude leer el calendario.");
   };
   const cargarLista = async () => {
@@ -152,7 +153,11 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
     h("button", { className: "btn-primary", onClick: permitir }, "Dar permiso"));
 
   if (need === "api") return caja("Falta activar Google Calendar",
-    "Tu proyecto de Google todavía no tiene activado el servicio de Google Calendar. Actívalo una vez en la consola de Google Cloud (Google Calendar API → Habilitar) y luego toca Reintentar.",
+    "Google dice que Google Calendar API no está habilitada en el proyecto de tu ID de cliente" +
+      (proyecto ? ", el proyecto número " + proyecto + ". En la consola de Google Cloud, revisa arriba que estés en ese proyecto (su número aparece en el Panel), habilita ahí Google Calendar API" : ". Habilítala en ese mismo proyecto") +
+      " y espera unos minutos antes de tocar Reintentar.",
+    proyecto && h("div", { style: { marginBottom: 12 } },
+      h("a", { href: "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project=" + proyecto, target: "_blank", rel: "noopener" }, "Abrir Google Calendar API en ese proyecto")),
     h("button", { className: "btn-primary", onClick: () => { setNeed(""); cal ? load(fecha) : cargarLista(); } }, "Reintentar"));
 
   if (!cal || elegir) {

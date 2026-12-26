@@ -161,7 +161,9 @@ window.Drive = (function () {
       let j = null; try { j = await r.json(); } catch { /* ok */ }
       const txt = JSON.stringify(j || {});
       if (/accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(txt)) {
-        const e = new Error("calendar-api"); e.code = "api"; throw e;
+        const e = new Error("calendar-api"); e.code = "api";
+        const m = txt.match(/project[ =:"]*(\d{6,})/i) || String(clientId || "").match(/^(\d{6,})-/);
+        e.proyecto = m ? m[1] : ""; throw e;
       }
       scopes = ""; const e = new Error("calendar-permiso"); e.code = "permiso"; throw e;
     }
