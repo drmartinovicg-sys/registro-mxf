@@ -58,7 +58,7 @@ function agenda(fecha, props) {
     url = j.links && j.links.next ? j.links.next : null;
     vueltas++;
   }
-  var idDent = props.getProperty("ID_DENTISTA");
+  var idDent = props.getProperty("ID_DENTISTA") || "3";
   return out.filter(function (c) {
     if (String(c.fecha || "").slice(0, 10) !== fecha) return false;
     if (idDent && String(c.id_dentista) !== String(idDent)) return false;
