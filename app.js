@@ -959,6 +959,7 @@ function FichaTab({
 }
 
 /* ---------- Evoluciones ---------- */
+const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
 function EvoTab({
   patient,
   onUpdate
@@ -966,7 +967,56 @@ function EvoTab({
   const [tipo, setTipo] = useState(EVO_TYPES[0]);
   const [fecha, setFecha] = useState(todayISO());
   const [nota, setNota] = useState("");
+  const [mic, setMic] = useState(false);
+  const [interim, setInterim] = useState("");
+  const [micMsg, setMicMsg] = useState("");
+  const recRef = useRef(null);
+  useEffect(() => () => {
+    try { recRef.current && recRef.current.stop(); } catch (e) {}
+  }, []);
+  const stopMic = () => {
+    try { recRef.current && recRef.current.stop(); } catch (e) {}
+    setMic(false);
+    setInterim("");
+  };
+  const toggleMic = () => {
+    if (mic) { stopMic(); return; }
+    if (!SpeechRec) return;
+    setMicMsg("");
+    try {
+      const rec = new SpeechRec();
+      rec.lang = "es-CL";
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = ev => {
+        let tmp = "", fin = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          if (r.isFinal) fin += r[0].transcript; else tmp += r[0].transcript;
+        }
+        if (fin) setNota(prev => {
+          const t = fin.trim();
+          if (!t) return prev;
+          return prev.trim() ? prev.replace(/\s*$/, " ") + t : t;
+        });
+        setInterim(tmp);
+      };
+      rec.onerror = ev => {
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") setMicMsg("No hay permiso para el micrófono. Revísalo en Ajustes del iPhone, o usa el micrófono del teclado.");
+        else if (ev.error === "no-speech") setMicMsg("No se escuchó nada. Vuelve a intentarlo.");
+        else if (ev.error !== "aborted") setMicMsg("El dictado se detuvo. Puedes usar el micrófono del teclado.");
+      };
+      rec.onend = () => { recRef.current = null; setMic(false); setInterim(""); };
+      recRef.current = rec;
+      rec.start();
+      setMic(true);
+    } catch (e) {
+      setMic(false);
+      setMicMsg("El dictado no está disponible aquí. Usa el micrófono del teclado.");
+    }
+  };
   const add = () => {
+    if (mic) stopMic();
     if (!nota.trim()) return;
     const evo = {
       id: uid(),
@@ -1016,18 +1066,29 @@ function EvoTab({
     full: true
   }, /*#__PURE__*/React.createElement("textarea", {
     style: S.textarea,
-    rows: 3,
+    rows: 5,
     value: nota,
     onChange: e => setNota(e.target.value),
     placeholder: "Hallazgos, indicaciones, hallazgos radiográficos, próximos controles…"
-  }))), /*#__PURE__*/React.createElement("button", {
-    className: "btn-primary",
+  }))), interim && /*#__PURE__*/React.createElement("div", {
+    style: S.micInterim
+  }, "Escuchando: ", interim), /*#__PURE__*/React.createElement("div", {
     style: {
+      display: "flex",
+      gap: 10,
+      flexWrap: "wrap",
       marginTop: 10
-    },
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn-primary",
     onClick: add,
     disabled: !nota.trim()
-  }, "Agregar evolución")), sorted.length === 0 && /*#__PURE__*/React.createElement("div", {
+  }, "Agregar evolución"), SpeechRec && /*#__PURE__*/React.createElement("button", {
+    className: mic ? "btn-mic btn-mic-on" : "btn-mic",
+    onClick: toggleMic
+  }, mic ? "■ Terminar dictado" : "🎙 Dictar")), /*#__PURE__*/React.createElement("div", {
+    style: S.micHint
+  }, micMsg || (SpeechRec ? "Toca «Dictar», habla y toca «Terminar dictado». Revisa el texto antes de agregar la evolución." : "Para dictar, toca el campo de evolución y luego el micrófono del teclado del iPhone."))), sorted.length === 0 && /*#__PURE__*/React.createElement("div", {
     style: S.empty
   }, "Sin evoluciones registradas."), sorted.map(e => /*#__PURE__*/React.createElement("div", {
     key: e.id,
@@ -1394,6 +1455,22 @@ const Field = ({
    Estilos
    ============================================================ */
 const S = {
+  micInterim: {
+    marginTop: 8,
+    fontSize: 13,
+    color: "#16606B",
+    fontStyle: "italic"
+  },
+  micHint: {
+    marginTop: 8,
+    fontSize: 12.5,
+    color: "#66716F"
+  },
+  textSize: {
+    display: "inline-flex",
+    gap: 10,
+    marginLeft: 4
+  },
   app: {
     minHeight: "100vh",
     background: "#F4F6F5",
@@ -1650,6 +1727,8 @@ const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
 * { box-sizing: border-box; }
 button { font-family: inherit; cursor: pointer; }
+.btn-mic { background:#fff; color:#16606B; border:1.5px solid #16606B; padding:10px 18px; border-radius:8px; font-size:14px; font-weight:600; }
+.btn-mic-on { background:#B3402A; color:#fff; border-color:#B3402A; }
 .btn-primary { background:#16606B; color:#fff; border:none; padding:10px 18px; border-radius:8px; font-size:14px; font-weight:600; }
 .btn-primary:hover { background:#124E57; }
 .btn-primary:disabled { opacity:0.5; cursor:default; }
@@ -1682,7 +1761,32 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v11";
+const APP_VERSION = "v12";
+const ZOOMS = [1, 1.15, 1.3, 1.45];
+function TextSize() {
+  const read = () => {
+    try { const v = parseFloat(localStorage.getItem("mxf-zoom")); return ZOOMS.includes(v) ? v : 1.15; } catch (e) { return 1.15; }
+  };
+  const [z, setZ] = useState(read);
+  useEffect(() => {
+    document.documentElement.style.setProperty("--z", String(z));
+    try { localStorage.setItem("mxf-zoom", String(z)); } catch (e) {}
+  }, [z]);
+  const i = ZOOMS.indexOf(z);
+  return /*#__PURE__*/React.createElement("span", {
+    style: S.textSize
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "link-drive",
+    "aria-label": "Letra más pequeña",
+    disabled: i <= 0,
+    onClick: () => setZ(ZOOMS[Math.max(0, i - 1)])
+  }, "A−"), /*#__PURE__*/React.createElement("button", {
+    className: "link-drive",
+    "aria-label": "Letra más grande",
+    disabled: i >= ZOOMS.length - 1,
+    onClick: () => setZ(ZOOMS[Math.min(ZOOMS.length - 1, i + 1)])
+  }, "A+"));
+}
 function DriveBar({
   drive,
   notify
@@ -1729,7 +1833,7 @@ function DriveBar({
     }, "revisar"), /*#__PURE__*/React.createElement("button", {
       className: "link-drive",
       onClick: () => Drive.disconnect()
-    }, "desconectar"), /*#__PURE__*/React.createElement("span", {
+    }, "desconectar"), /*#__PURE__*/React.createElement(TextSize, null), /*#__PURE__*/React.createElement("span", {
       style: S.ver
     }, APP_VERSION)), panel);
   }
@@ -1787,7 +1891,7 @@ function DriveBar({
     }
   }, /*#__PURE__*/React.createElement("span", {
     style: S.driveOff
-  }, "●"), "Drive desconectado", drive.pending ? ` — ${drive.pending} pendientes` : "", /*#__PURE__*/React.createElement("span", {
+  }, "●"), "Drive desconectado", drive.pending ? ` — ${drive.pending} pendientes` : "", /*#__PURE__*/React.createElement(TextSize, null), /*#__PURE__*/React.createElement("span", {
     style: S.ver
   }, APP_VERSION), /*#__PURE__*/React.createElement("button", {
     className: "btn-primary",
