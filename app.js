@@ -381,7 +381,16 @@ function App() {
       marginLeft: 8
     },
     onClick: () => setScreen("agenda")
-  }, "Agenda"), screen !== "list" && /*#__PURE__*/React.createElement("button", {
+  }, "Agenda"), screen === "patient" && patient && window.MXF_CITA && window.MXF_CITA.id === patient.id && /*#__PURE__*/React.createElement("button", {
+    className: "btn-ghost",
+    style: {
+      marginRight: 8
+    },
+    onClick: () => {
+      setScreen("agenda");
+      setPatient(null);
+    }
+  }, "← Agenda"), screen !== "list" && /*#__PURE__*/React.createElement("button", {
     className: "btn-ghost",
     onClick: () => {
       setScreen("list");
@@ -463,6 +472,11 @@ function App() {
     index: index,
     notify: notify,
     onOpen: openPatient,
+    onQuick: async d => {
+      await savePatient(d);
+      setPatient(d);
+      setScreen("patient");
+    },
     onNew: d => {
       setPatient(null);
       setEditDraft(d);
@@ -855,7 +869,7 @@ function PatientView({
   onUpdate,
   notify
 }) {
-  const [tab, setTab] = useState("ficha");
+  const [tab, setTab] = useState(() => window.MXF_CITA && window.MXF_CITA.id === patient.id && window.MXF_CITA.tab || "ficha");
   const cat = catById(patient.catDx);
   const a = age(patient.nacimiento);
   return /*#__PURE__*/React.createElement("div", null, typeof CitaBanner === "function" && /*#__PURE__*/React.createElement(CitaBanner, {
@@ -1804,7 +1818,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v17";
+const APP_VERSION = "v18";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {

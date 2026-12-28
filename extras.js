@@ -85,10 +85,11 @@ window.Agenda = (function () {
 })();
 
 /* ---------- pantalla Agenda ---------- */
-function AgendaScreen({ index, onOpen, onNew, notify }) {
+function AgendaScreen({ index, onOpen, onNew, onQuick, notify }) {
   const [cal, setCal] = useState(undefined);
   const [lista, setLista] = useState(null);
-  const [fecha, setFecha] = useState(xIso(new Date()));
+  const [fecha, setFechaRaw] = useState(window.MXF_AGENDA_FECHA || xIso(new Date()));
+  const setFecha = (f) => { window.MXF_AGENDA_FECHA = f; setFechaRaw(f); };
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [need, setNeed] = useState("");
@@ -136,9 +137,19 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
   const [buscar, setBuscar] = useState(null);
   const [q, setQ] = useState("");
   useEffect(() => { DB.get("mxf-cal-links").then((l) => setLinks(l || {})); }, []);
-  const abrir = (c, id) => {
-    window.MXF_CITA = { id, fecha, hora: c.hora, motivo: c.motivo };
+  const abrir = (c, id, tab) => {
+    window.MXF_CITA = { id, fecha, hora: c.hora, motivo: c.motivo, tab: tab || "evo" };
     onOpen(id);
+  };
+  const crearRapido = async (c) => {
+    const d = emptyPatient();
+    d.nombre = c.paciente; d.procedencia = "consulta";
+    if (c.motivo) d.notas = "Motivo de la cita del " + xLong(fecha) + ": " + c.motivo;
+    const l = { ...links, [xNorm(c.paciente)]: d.id };
+    setLinks(l); await DB.set("mxf-cal-links", l);
+    window.MXF_CITA = { id: d.id, fecha, hora: c.hora, motivo: c.motivo, tab: "evo" };
+    if (onQuick) await onQuick(d); else onNew(d);
+    notify("Ficha creada para " + c.paciente);
   };
   const vincular = async (c, e) => {
     const l = { ...links, [xNorm(c.paciente)]: e.id };
@@ -242,10 +253,12 @@ function AgendaScreen({ index, onOpen, onNew, notify }) {
             c.estado ? h("span", { style: { color: "#B3402A" } }, c.estado) : null,
             f ? h("span", { style: { color: "#16606B" } }, (c.estado ? " · " : "") + "ficha" + (f.diagnostico ? ": " + f.diagnostico : "")) : null),
           fs.length > 1 && h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 8 } }, "Hay " + fs.length + " fichas parecidas. ¿Cuál es?"),
+          !fs.length && h("div", { style: { fontSize: 13, color: "#66716F", marginTop: 8 } }, "No encontré una ficha con este nombre. Si ya existe con otro nombre, usa «Buscar ficha»."),
           h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 } },
-            f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => abrir(c, f.id) }, "Abrir ficha")
+            f ? h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => abrir(c, f.id, "evo") }, "Evolucionar")
               : fs.length > 1 ? fs.map((e) => h("button", { key: e.id, className: "btn-ghost", style: { padding: "7px 12px" }, onClick: () => vincular(c, e) }, e.nombre + (e.rut ? " · " + e.rut : "")))
-              : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crear(c) }, "Crear ficha"),
+              : h("button", { className: "btn-primary", style: { padding: "7px 14px" }, onClick: () => crearRapido(c) }, "Crear ficha y evolucionar"),
+            f && h("button", { className: "btn-ghost", style: { padding: "7px 14px" }, onClick: () => abrir(c, f.id, "ficha") }, "Ver ficha"),
             !f && h("button", { className: "btn-ghost", style: { padding: "7px 14px" }, onClick: () => { setBuscar(buscar === c.id ? null : c.id); setQ(""); } }, "Buscar ficha")),
           buscar === c.id && h("div", { style: { marginTop: 10 } },
             h("input", { style: S.input, autoFocus: true, value: q, placeholder: "Apellido, nombre o RUT", onChange: (e) => setQ(e.target.value) }),
