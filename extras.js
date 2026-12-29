@@ -138,18 +138,24 @@ function AgendaScreen({ index, onOpen, onNew, onQuick, notify }) {
   const [q, setQ] = useState("");
   useEffect(() => { DB.get("mxf-cal-links").then((l) => setLinks(l || {})); }, []);
   const abrir = (c, id, tab) => {
-    window.MXF_CITA = { id, fecha, hora: c.hora, motivo: c.motivo, tab: tab || "evo" };
-    onOpen(id);
+    try {
+      window.MXF_CITA = { id, fecha, hora: c.hora, motivo: c.motivo, tab: tab || "evo" };
+      Promise.resolve(onOpen(id)).catch((e) => notify("No pude abrir la ficha: " + (e && e.message || e)));
+    } catch (e) { notify("No pude abrir la ficha: " + (e && e.message || e)); }
   };
   const crearRapido = async (c) => {
+    try {
     const d = emptyPatient();
     d.nombre = c.paciente; d.procedencia = "consulta";
+    // sin diagnóstico todavía: va al directorio; pasa al registro cuando le pongas diagnóstico o cirugía
+    d.soloContacto = true;
     if (c.motivo) d.notas = "Motivo de la cita del " + xLong(fecha) + ": " + c.motivo;
     const l = { ...links, [xNorm(c.paciente)]: d.id };
     setLinks(l); await DB.set("mxf-cal-links", l);
     window.MXF_CITA = { id: d.id, fecha, hora: c.hora, motivo: c.motivo, tab: "evo" };
     if (onQuick) await onQuick(d); else onNew(d);
     notify("Ficha creada para " + c.paciente);
+    } catch (e) { notify("No pude crear la ficha: " + (e && e.message || e)); }
   };
   const vincular = async (c, e) => {
     const l = { ...links, [xNorm(c.paciente)]: e.id };

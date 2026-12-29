@@ -187,7 +187,24 @@ function App() {
   };
   useEffect(() => {
     (async () => {
-      const idx = await sGet("mxf-index");
+      let idx = await sGet("mxf-index");
+      // v20: las fichas creadas en un toque desde la agenda (v18–v19) quedaron
+      // en «Dentoalveolar / Incluidos» sin diagnóstico; pasan al directorio.
+      if (idx && !(await sGet("mxf-mig-v20"))) {
+        let cambio = false;
+        for (const e of idx) {
+          if (e.soloContacto || (e.diagnostico || "").trim() || (e.cirugia || "").trim()) continue;
+          const p = await sGet(`mxf-p:${e.id}`);
+          if (p && /^Motivo de la cita del /.test(p.notas || "") && !(p.diagnostico || "").trim() && !(p.cirugia || "").trim()) {
+            p.soloContacto = true;
+            await sSet(`mxf-p:${p.id}`, p);
+            e.soloContacto = true;
+            cambio = true;
+          }
+        }
+        if (cambio) await sSet("mxf-index", idx);
+        await sSet("mxf-mig-v20", true);
+      }
       setIndex(idx || []);
       setLoading(false);
       Drive.onChange(setDrive);
@@ -231,11 +248,15 @@ function App() {
   };
   const openPatient = async id => {
     setLoading(true);
-    const p = await sGet(`mxf-p:${id}`);
-    if (p) {
-      setPatient(p);
-      setScreen("patient");
-    } else notify("No se pudo cargar la ficha");
+    try {
+      const p = await sGet(`mxf-p:${id}`);
+      if (p) {
+        setPatient(p);
+        setScreen("patient");
+      } else notify("No se pudo cargar la ficha");
+    } catch (e) {
+      notify("No se pudo abrir la ficha: " + (e && e.message || e));
+    }
     setLoading(false);
   };
   const deletePatient = async p => {
@@ -452,6 +473,7 @@ function App() {
       }
     }
   }), !loading && screen === "patient" && patient && /*#__PURE__*/React.createElement(PatientView, {
+    key: patient.id,
     patient: patient,
     onEdit: () => {
       setEditDraft({
@@ -987,6 +1009,7 @@ function PatientView({
   }, label))), tab === "ficha" && /*#__PURE__*/React.createElement(FichaTab, {
     patient: patient
   }), tab === "evo" && /*#__PURE__*/React.createElement(EvoTab, {
+    key: patient.id,
     patient: patient,
     onUpdate: onUpdate
   }), tab === "fotos" && /*#__PURE__*/React.createElement(FotosTab, {
@@ -1017,6 +1040,52 @@ function FichaTab({
 
 /* ---------- Evoluciones ---------- */
 const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+// En iPhone el dictado suele responder solo la primera vez si se crea un
+// reconocedor nuevo por paciente. Se usa uno solo para toda la app.
+const Dictado = (function () {
+  let rec = null, activo = false, dueno = null, pendiente = null;
+  function arrancar(h) {
+    dueno = h;
+    try { rec.start(); }
+    catch (e) { setTimeout(() => { if (dueno !== h) return; try { rec.start(); } catch (e2) { dueno = null; h.onerror && h.onerror({ error: "start" }); h.onend && h.onend(); } }, 500); }
+  }
+  function obtener() {
+    if (rec || !SpeechRec) return rec;
+    rec = new SpeechRec();
+    rec.lang = "es-CL";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = ev => { dueno && dueno.onresult && dueno.onresult(ev); };
+    rec.onerror = ev => { dueno && dueno.onerror && dueno.onerror(ev); };
+    rec.onstart = () => { activo = true; };
+    rec.onend = () => {
+      activo = false;
+      if (pendiente) { const h = pendiente; pendiente = null; arrancar(h); return; }
+      const d = dueno; dueno = null;
+      d && d.onend && d.onend();
+    };
+    return rec;
+  }
+  return {
+    empezar(h) {
+      const r = obtener();
+      if (!r) throw new Error("sin dictado");
+      if (activo || dueno) {
+        const viejo = dueno;
+        dueno = null;
+        pendiente = h;
+        viejo && viejo !== h && viejo.onend && viejo.onend();
+        try { r.abort(); } catch (e) {}
+        setTimeout(() => { if (pendiente === h) { pendiente = null; activo = false; arrancar(h); } }, 1200);
+      } else arrancar(h);
+    },
+    terminar(h) { if (dueno === h && rec) { try { rec.stop(); } catch (e) {} } },
+    soltar(h) {
+      if (pendiente === h) pendiente = null;
+      if (dueno === h) { dueno = null; try { rec && rec.abort(); } catch (e) {} }
+    },
+  };
+})();
 function EvoTab({
   patient,
   onUpdate
@@ -1029,11 +1098,16 @@ function EvoTab({
   const [micMsg, setMicMsg] = useState("");
   const recRef = useRef(null);
   const baseRef = useRef("");
+  const vigiaRef = useRef(null);
+  const limpiarVigia = () => { if (vigiaRef.current) { clearTimeout(vigiaRef.current); vigiaRef.current = null; } };
   useEffect(() => () => {
-    try { recRef.current && recRef.current.stop(); } catch (e) {}
+    limpiarVigia();
+    if (recRef.current) Dictado.soltar(recRef.current);
+    recRef.current = null;
   }, []);
   const stopMic = () => {
-    try { recRef.current && recRef.current.stop(); } catch (e) {}
+    limpiarVigia();
+    if (recRef.current) Dictado.terminar(recRef.current);
     setMic(false);
     setInterim("");
   };
@@ -1041,36 +1115,42 @@ function EvoTab({
     if (mic) { stopMic(); return; }
     if (!SpeechRec) return;
     setMicMsg("");
-    try {
-      const rec = new SpeechRec();
-      rec.lang = "es-CL";
-      rec.continuous = true;
-      rec.interimResults = true;
-      // El texto dictado se escribe directo en la evolución mientras hablas.
-      // En iPhone los resultados casi nunca llegan como "finales", así que
-      // se arma todo lo escuchado en cada evento y nada se pierde al terminar.
-      baseRef.current = nota.trim();
-      rec.onresult = ev => {
+    // El texto dictado se escribe directo en la evolución mientras hablas.
+    // En iPhone los resultados casi nunca llegan como "finales", así que
+    // se arma todo lo escuchado en cada evento y nada se pierde al terminar.
+    baseRef.current = nota.trim();
+    let oyo = false;
+    const handlers = {
+      onresult: ev => {
         let dicho = "";
         for (let i = 0; i < ev.results.length; i++) dicho += ev.results[i][0].transcript;
         dicho = dicho.replace(/\s+/g, " ").trim();
         if (!dicho) return;
+        oyo = true; limpiarVigia();
         const base = baseRef.current;
         setNota(base ? base + " " + dicho : dicho);
-        setInterim("");
-      };
-      rec.onerror = ev => {
+      },
+      onerror: ev => {
+        limpiarVigia();
         if (ev.error === "not-allowed" || ev.error === "service-not-allowed") setMicMsg("No hay permiso para el micrófono. Revísalo en Ajustes del iPhone, o usa el micrófono del teclado.");
-        else if (ev.error === "no-speech") setMicMsg("No se escuchó nada. Vuelve a intentarlo.");
-        else if (ev.error !== "aborted") setMicMsg("El dictado se detuvo. Puedes usar el micrófono del teclado.");
-      };
-      rec.onend = () => { recRef.current = null; setMic(false); setInterim(""); };
-      recRef.current = rec;
-      rec.start();
+        else if (ev.error === "no-speech") setMicMsg("No se escuchó nada. Vuelve a intentarlo, o usa el micrófono del teclado.");
+        else if (ev.error !== "aborted") setMicMsg("El dictado se detuvo. Vuelve a tocar «Dictar», o usa el micrófono del teclado.");
+      },
+      onend: () => { limpiarVigia(); if (recRef.current === handlers) recRef.current = null; setMic(false); setInterim(""); },
+    };
+    recRef.current = handlers;
+    try {
+      Dictado.empezar(handlers);
       setMic(true);
+      // si en 8 segundos no llega nada, avisa en vez de quedarse mudo
+      limpiarVigia();
+      vigiaRef.current = setTimeout(() => {
+        if (!oyo && recRef.current === handlers) setMicMsg("El dictado no está recibiendo tu voz. Toca «Terminar dictado» y vuelve a intentarlo, o toca el cuadro y usa el micrófono del teclado.");
+      }, 8000);
     } catch (e) {
+      recRef.current = null;
       setMic(false);
-      setMicMsg("El dictado no está disponible aquí. Usa el micrófono del teclado.");
+      setMicMsg("El dictado no está disponible aquí. Toca el cuadro y usa el micrófono del teclado.");
     }
   };
   const add = () => {
@@ -1819,7 +1899,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v19";
+const APP_VERSION = "v20";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
