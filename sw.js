@@ -1,7 +1,7 @@
 /* Service worker: permite abrir la aplicación sin conexión.
    Estrategia: red primero para los archivos propios (así las
    actualizaciones llegan siempre), caché como respaldo. */
-const CACHE = "mxf-v20";
+const CACHE = "mxf-v21";
 const SHELL = [
   "./", "./index.html", "./db.js", "./drive.js", "./comercial.js", "./extras.js", "./app.js",
   "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",

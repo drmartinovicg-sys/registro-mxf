@@ -817,7 +817,12 @@ function PatientForm({
   }, /*#__PURE__*/React.createElement("select", {
     style: S.input,
     value: p.catDx,
-    onChange: set("catDx")
+    onChange: e => setP({
+      ...p,
+      catDx: e.target.value,
+      // elegir categoría saca la ficha del directorio y la deja en el registro
+      soloContacto: false
+    })
   }, CATS.map(c => /*#__PURE__*/React.createElement("option", {
     key: c.id,
     value: c.id
@@ -1899,7 +1904,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v20";
+const APP_VERSION = "v21";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
