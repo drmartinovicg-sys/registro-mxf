@@ -1146,10 +1146,28 @@ const Dictado = (function () {
     },
   };
 })();
+// Dentalink no permite recibir datos sin su API pagada: se copia la evolución
+// con formato listo para pegar en la ficha de Dentalink.
+const evoTexto = e => `${fmtDate(e.fecha)} · ${e.tipo}\n${e.nota}`;
+async function copiarTexto(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = t; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+    const ok = document.execCommand("copy"); ta.remove(); return ok;
+  } catch (e) { return false; }
+}
 function EvoTab({
   patient,
   onUpdate
 }) {
+  const [copiado, setCopiado] = useState(null);
+  const copiar = async e => {
+    const ok = await copiarTexto(evoTexto(e));
+    setCopiado(ok ? e.id : "error");
+    setTimeout(() => setCopiado(null), 2500);
+  };
   const [tipo, setTipo] = useState(EVO_TYPES[0]);
   const [fecha, setFecha] = useState(todayISO());
   const [nota, setNota] = useState("");
@@ -1228,6 +1246,8 @@ function EvoTab({
     };
     onUpdate(next);
     setNota("");
+    // queda copiada al guardar, lista para pegar en Dentalink
+    copiar(evo);
   };
   const remove = id => {
     if (!window.confirm("¿Eliminar esta evolución?")) return;
@@ -1286,7 +1306,7 @@ function EvoTab({
     onClick: toggleMic
   }, mic ? "■ Terminar dictado" : "🎙 Dictar")), /*#__PURE__*/React.createElement("div", {
     style: S.micHint
-  }, micMsg || (SpeechRec ? "Toca «Dictar», habla y toca «Terminar dictado». Revisa el texto antes de agregar la evolución." : "Para dictar, toca el campo de evolución y luego el micrófono del teclado del iPhone."))), sorted.length === 0 && /*#__PURE__*/React.createElement("div", {
+  }, (copiado === "error" ? "No pude copiar el texto. Toca «copiar para Dentalink» en la evolución." : copiado ? "Evolución copiada: pégala en la ficha del paciente en Dentalink." : "") || micMsg || (SpeechRec ? "Toca «Dictar», habla y toca «Terminar dictado». Revisa el texto antes de agregar la evolución." : "Para dictar, toca el campo de evolución y luego el micrófono del teclado del iPhone."))), sorted.length === 0 && /*#__PURE__*/React.createElement("div", {
     style: S.empty
   }, "Sin evoluciones registradas."), sorted.map(e => /*#__PURE__*/React.createElement("div", {
     key: e.id,
@@ -1313,10 +1333,19 @@ function EvoTab({
     style: {
       color: "#8A9491"
     }
-  }, " · ", fmtDate(e.fecha))), /*#__PURE__*/React.createElement("button", {
+  }, " · ", fmtDate(e.fecha))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 12,
+      alignItems: "center"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "link-drive",
+    onClick: () => copiar(e)
+  }, copiado === e.id ? "✓ copiada" : "copiar para Dentalink"), /*#__PURE__*/React.createElement("button", {
     className: "link-danger",
     onClick: () => remove(e.id)
-  }, "eliminar")), /*#__PURE__*/React.createElement("div", {
+  }, "eliminar"))), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6,
       fontSize: 14,
@@ -1959,7 +1988,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v24";
+const APP_VERSION = "v25";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
