@@ -1028,6 +1028,7 @@ function EvoTab({
   const [interim, setInterim] = useState("");
   const [micMsg, setMicMsg] = useState("");
   const recRef = useRef(null);
+  const baseRef = useRef("");
   useEffect(() => () => {
     try { recRef.current && recRef.current.stop(); } catch (e) {}
   }, []);
@@ -1045,18 +1046,18 @@ function EvoTab({
       rec.lang = "es-CL";
       rec.continuous = true;
       rec.interimResults = true;
+      // El texto dictado se escribe directo en la evolución mientras hablas.
+      // En iPhone los resultados casi nunca llegan como "finales", así que
+      // se arma todo lo escuchado en cada evento y nada se pierde al terminar.
+      baseRef.current = nota.trim();
       rec.onresult = ev => {
-        let tmp = "", fin = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const r = ev.results[i];
-          if (r.isFinal) fin += r[0].transcript; else tmp += r[0].transcript;
-        }
-        if (fin) setNota(prev => {
-          const t = fin.trim();
-          if (!t) return prev;
-          return prev.trim() ? prev.replace(/\s*$/, " ") + t : t;
-        });
-        setInterim(tmp);
+        let dicho = "";
+        for (let i = 0; i < ev.results.length; i++) dicho += ev.results[i][0].transcript;
+        dicho = dicho.replace(/\s+/g, " ").trim();
+        if (!dicho) return;
+        const base = baseRef.current;
+        setNota(base ? base + " " + dicho : dicho);
+        setInterim("");
       };
       rec.onerror = ev => {
         if (ev.error === "not-allowed" || ev.error === "service-not-allowed") setMicMsg("No hay permiso para el micrófono. Revísalo en Ajustes del iPhone, o usa el micrófono del teclado.");
@@ -1818,7 +1819,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
