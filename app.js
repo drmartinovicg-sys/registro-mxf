@@ -49,6 +49,13 @@ const CATS = [{
   color: "#5C5C5C"
 }];
 const catById = id => CATS.find(c => c.id === id) || CATS[CATS.length - 1];
+// v24: en el Directorio, las fichas sin diagnóstico (solo contacto) se cuentan aparte
+const SIN_DX = "_sin";
+const SIN_CAT = {
+  id: SIN_DX,
+  label: "Sin diagnóstico",
+  color: "#8A9491"
+};
 window.MXF_CATS = CATS;
 const PROCS = [{
   id: "hosmil",
@@ -274,9 +281,12 @@ function App() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return index.filter(e => {
-      if (vista === "registro" ? e.soloContacto : !e.soloContacto) return false;
+      // v24: el Directorio muestra todas las fichas; el registro, solo las quirúrgicas
+      if (vista === "registro" && e.soloContacto) return false;
       if (filterProc && (e.procedencia || "consulta") !== filterProc) return false;
-      if (filterCat && e.catDx !== filterCat) return false;
+      if (filterCat === SIN_DX) {
+        if (vista === "directorio" && !e.soloContacto) return false;
+      } else if (filterCat && (e.soloContacto || e.catDx !== filterCat)) return false;
       if (!q) return true;
       return [e.nombre, e.rut, e.folio, e.diagnostico, e.cirugia].some(v => (v || "").toLowerCase().includes(q));
     });
@@ -285,9 +295,10 @@ function App() {
     if (!groupByDx) return null;
     const g = {};
     filtered.forEach(e => {
-      (g[e.catDx] = g[e.catDx] || []).push(e);
+      const k = e.soloContacto ? SIN_DX : e.catDx;
+      (g[k] = g[k] || []).push(e);
     });
-    return CATS.filter(c => g[c.id]?.length).map(c => ({
+    return [...CATS, SIN_CAT].filter(c => g[c.id]?.length).map(c => ({
       cat: c,
       items: g[c.id]
     }));
@@ -558,7 +569,8 @@ function ListScreen({
   onImport
 }) {
   const nReg = index.filter(e => !e.soloContacto).length;
-  const nDir = index.filter(e => e.soloContacto).length;
+  const nDir = index.length; // v24: total de fichas
+  const nSinDx = index.filter(e => e.soloContacto).length;
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: S.vistaRow
   }, /*#__PURE__*/React.createElement("button", {
@@ -578,17 +590,33 @@ function ListScreen({
     value: search,
     onChange: e => setSearch(e.target.value)
   }), /*#__PURE__*/React.createElement("button", {
-    className: groupByDx ? "seg seg-on" : "seg",
+    className: groupByDx ? "seg" : "seg seg-on",
     onClick: () => setGroupByDx(false)
   }, "Por paciente"), /*#__PURE__*/React.createElement("button", {
-    className: groupByDx ? "seg" : "seg seg-on",
+    className: groupByDx ? "seg seg-on" : "seg",
     onClick: () => setGroupByDx(true),
     style: {
       marginLeft: -1
     }
   }, "Por diagnóstico")), vista === "directorio" && /*#__PURE__*/React.createElement("div", {
     style: S.avisoDir
-  }, "Fichas importadas desde Dentidesk. Al agregarles diagnóstico o cirugía pasan al registro quirúrgico."), vista === "registro" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, "Todas las fichas. Las importadas desde Dentidesk quedan «Sin diagnóstico» hasta que les agregues diagnóstico o cirugía; entonces entran también al registro quirúrgico."), vista === "directorio" && /*#__PURE__*/React.createElement("div", {
+    style: S.chipRow
+  }, [...CATS, SIN_CAT].map(c => {
+    const n = c.id === SIN_DX ? nSinDx : index.filter(e => e.catDx === c.id && !e.soloContacto).length;
+    if (!n) return null;
+    const on = filterCat === c.id;
+    return /*#__PURE__*/React.createElement("button", {
+      key: c.id,
+      className: "chip",
+      style: {
+        borderColor: c.color,
+        color: on ? "#fff" : c.color,
+        background: on ? c.color : "transparent"
+      },
+      onClick: () => setFilterCat(on ? null : c.id)
+    }, c.label, " · ", n);
+  })), vista === "registro" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.chipRow
   }, PROCS.map(x => {
     const n = index.filter(e => (e.procedencia || "consulta") === x.id && !e.soloContacto).length;
@@ -634,11 +662,11 @@ function ListScreen({
     }
   }, "Crea la primera ficha con el botón «+ Nueva ficha».")), index.length > 0 && filtered.length === 0 && /*#__PURE__*/React.createElement("div", {
     style: S.empty
-  }, "Sin resultados para esta búsqueda."), (!groupByDx || vista === "directorio") && filtered.map(e => /*#__PURE__*/React.createElement(PatientRow, {
+  }, "Sin resultados para esta búsqueda."), !groupByDx && filtered.map(e => /*#__PURE__*/React.createElement(PatientRow, {
     key: e.id,
     e: e,
     onOpen: onOpen
-  })), groupByDx && vista === "registro" && grouped && grouped.map(({
+  })), groupByDx && grouped && grouped.map(({
     cat,
     items
   }) => /*#__PURE__*/React.createElement("div", {
@@ -1931,7 +1959,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v23";
+const APP_VERSION = "v24";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
