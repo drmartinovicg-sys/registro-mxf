@@ -300,6 +300,13 @@ function App() {
       app: "RegistroMXF",
       version: 1,
       fecha: todayISO(),
+      // ajustes para que una instalación nueva quede igual (Drive, agenda, letra)
+      ajustes: {
+        driveClientId: (await sGet("mxf-drive-clientid")) || null,
+        calId: (await sGet("mxf-cal-id")) || null,
+        calLinks: (await sGet("mxf-cal-links")) || null,
+        zoom: (() => { try { return localStorage.getItem("mxf-zoom"); } catch (e) { return null; } })()
+      },
       patients: []
     };
     for (const e of index) {
@@ -364,9 +371,14 @@ function App() {
         idx = [indexEntry(rec), ...idx.filter(e => e.id !== rec.id)];
       }
       await sSet("mxf-index", idx);
+      const aj = data.ajustes || {};
+      if (aj.calId && !(await sGet("mxf-cal-id"))) await sSet("mxf-cal-id", aj.calId);
+      if (aj.calLinks) await sSet("mxf-cal-links", { ...aj.calLinks, ...((await sGet("mxf-cal-links")) || {}) });
+      if (aj.zoom) { try { if (!localStorage.getItem("mxf-zoom")) localStorage.setItem("mxf-zoom", aj.zoom); } catch (e) {} }
+      if (aj.driveClientId && !(await sGet("mxf-drive-clientid"))) { try { await Drive.saveClientId(aj.driveClientId); } catch (e) {} }
       setIndex(idx);
       setLoading(false);
-      notify(`Respaldo restaurado: ${data.patients.length} pacientes`);
+      notify(`Respaldo restaurado: ${data.patients.length} pacientes` + (aj.driveClientId ? ". Ahora toca «Conectar» en la barra de Drive." : ""));
     } catch {
       setLoading(false);
       notify("Archivo de respaldo no válido");
@@ -1919,7 +1931,7 @@ input:focus, textarea:focus, select:focus { outline:2px solid #16606B33; border-
 /* ============================================================
    Barra de conexión con Google Drive
    ============================================================ */
-const APP_VERSION = "v22";
+const APP_VERSION = "v23";
 const ZOOMS = [1, 1.15, 1.3, 1.45];
 function TextSize() {
   const read = () => {
