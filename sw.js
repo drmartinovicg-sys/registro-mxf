@@ -1,10 +1,10 @@
 /* Service worker: permite abrir la aplicación sin conexión.
    Estrategia: red primero para los archivos propios (así las
    actualizaciones llegan siempre), caché como respaldo. */
-const CACHE = "mxf-v21";
+const CACHE = "mxf-v22";
 const SHELL = [
   "./", "./index.html", "./db.js", "./drive.js", "./comercial.js", "./extras.js", "./app.js",
-  "./manifest.webmanifest", "./icon-192.png", "./icon-512.png",
+  "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png", "./logo-128.png",
   "https://unpkg.com/react@18.3.1/umd/react.production.min.js",
   "https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js",
 ];
